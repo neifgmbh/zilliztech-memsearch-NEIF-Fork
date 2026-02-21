@@ -15,7 +15,7 @@ from .chunker import Chunk, chunk_markdown, compute_chunk_id
 from .embeddings import EmbeddingProvider, get_provider
 from .compact import compact_chunks
 from .scanner import ScannedFile, scan_paths
-from .store import MilvusStore
+from .store import MilvusStore, _escape_filter_value
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +234,7 @@ class MemSearch:
         str
             The generated summary markdown.
         """
-        filter_expr = f'source == "{source}"' if source else ""
+        filter_expr = f'source == "{_escape_filter_value(source)}"' if source else ""
         all_chunks = self._store.query(filter_expr=filter_expr)
         if not all_chunks:
             return ""
@@ -301,13 +301,27 @@ class MemSearch:
             watcher.stop()
         """
         from .watcher import FileWatcher
+        import threading
+
+        # Use a persistent event loop running in a dedicated thread so that
+        # asyncio.run() is not called repeatedly.  On Windows the default
+        # ProactorEventLoop closes underlying transports when the loop is
+        # closed, which breaks cached HTTP connections in httpx/ollama/openai
+        # clients and causes RuntimeError("Event loop is closed") on the
+        # second file-change event.  See issue #75.
+        loop = asyncio.new_event_loop()
+        loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+        loop_thread.start()
 
         def _on_change(event_type: str, file_path: Path) -> None:
             if event_type == "deleted":
                 self._store.delete_by_source(str(file_path))
                 summary = f"Removed chunks for {file_path}"
             else:
-                n = asyncio.run(self.index_file(file_path))
+                future = asyncio.run_coroutine_threadsafe(
+                    self.index_file(file_path), loop
+                )
+                n = future.result()
                 summary = f"Indexed {n} chunks from {file_path}"
             logger.info(summary)
             if on_event is not None:
@@ -317,6 +331,7 @@ class MemSearch:
         if debounce_ms is not None:
             fw_kwargs["debounce_ms"] = debounce_ms
         watcher = FileWatcher(self._paths, _on_change, **fw_kwargs)
+        watcher._watch_loop = loop  # keep reference for cleanup
         watcher.start()
         return watcher
 

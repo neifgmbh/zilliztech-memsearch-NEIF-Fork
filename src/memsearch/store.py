@@ -9,6 +9,15 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _escape_filter_value(value: str) -> str:
+    """Escape a string for use inside Milvus filter expressions.
+
+    Backslashes and double-quotes must be escaped so that Windows paths
+    like ``D:\\temp\\file.md`` don't break the filter parser.
+    """
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
 class MilvusStore:
     """Thin wrapper around ``pymilvus.MilvusClient`` for chunk storage.
 
@@ -187,7 +196,7 @@ class MilvusStore:
         """Return all chunk_hash values for a given source file."""
         results = self._client.query(
             collection_name=self._collection,
-            filter=f'source == "{source}"',
+            filter=f'source == "{_escape_filter_value(source)}"',
             output_fields=["chunk_hash"],
         )
         return {r["chunk_hash"] for r in results}
@@ -205,7 +214,7 @@ class MilvusStore:
         """Delete all chunks from a given source file."""
         self._client.delete(
             collection_name=self._collection,
-            filter=f'source == "{source}"',
+            filter=f'source == "{_escape_filter_value(source)}"',
         )
 
     def delete_by_hashes(self, hashes: list[str]) -> None:
